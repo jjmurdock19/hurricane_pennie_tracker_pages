@@ -168,6 +168,208 @@
     .pt-checkbox-field label {
       margin-bottom: 0;
     }
+
+    /* ---- Tabs ---------------------------------------------------------- */
+    .pt-tabs {
+      display: flex;
+      gap: 0;
+      border-bottom: 2px solid #0b6bb3;
+      margin-bottom: 20px;
+    }
+    .pt-tab {
+      background: #eef2f6;
+      color: #3a4552;
+      font-weight: 600;
+      border: 1px solid #d8dee5;
+      border-bottom: none;
+      margin-right: 4px;
+    }
+    .pt-tab:hover { background: #dfe7ef; }
+    .pt-tab.pt-tab-active { background: #0b6bb3; color: #fff; border-color: #0b6bb3; }
+    .pt-tab-db.pt-tab-active { background: #9a3412; border-color: #9a3412; }
+    .pt-tabs-spacer { flex: 1; }
+
+    /* ---- Database management ------------------------------------------- */
+    .pt-db-banner {
+      background: #fff4e5;
+      border: 1px solid #f0c48a;
+      color: #7a3e00;
+      padding: 10px 14px;
+      font-size: 13px;
+      margin-bottom: 20px;
+    }
+    .pt-mode-row {
+      display: flex;
+      gap: 0;
+      margin-bottom: 10px;
+    }
+    .pt-mode {
+      background: #eef2f6;
+      color: #3a4552;
+      border: 1px solid #c2cad3;
+      font-weight: 600;
+      padding: 8px 16px;
+    }
+    .pt-mode:hover { background: #dfe7ef; }
+    .pt-mode.pt-mode-active { background: #0b3d66; color: #fff; border-color: #0b3d66; }
+    .pt-dropdown .pt-dd-sub { color: #6b7784; font-size: 12px; }
+    .pt-detail-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .pt-detail-head h2 { margin: 0; }
+    .pt-id { color: #6b7784; font-size: 12px; font-weight: 400; }
+    .pt-stats {
+      display: flex;
+      gap: 12px;
+      margin: 6px 0 18px;
+      flex-wrap: wrap;
+    }
+    .pt-stat {
+      flex: 1;
+      min-width: 130px;
+      border: 1px solid #d8dee5;
+      padding: 10px 12px;
+      background: #f7f9fb;
+    }
+    .pt-stat-label { font-size: 12px; color: #6b7784; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+    .pt-stat-value { font-size: 22px; font-weight: 700; color: #0b3d66; margin-top: 2px; }
+    .pt-stat-value input { font-size: 18px; font-weight: 700; padding: 4px 8px; width: 100%; }
+    h3 {
+      font-size: 15px;
+      color: #0b3d66;
+      margin: 18px 0 8px;
+    }
+    table.pt-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+    .pt-table th {
+      text-align: left;
+      font-size: 12px;
+      color: #6b7784;
+      font-weight: 600;
+      border-bottom: 1px solid #d8dee5;
+      padding: 6px 8px;
+    }
+    .pt-table td {
+      border-bottom: 1px solid #eef1f4;
+      padding: 6px 8px;
+      vertical-align: middle;
+    }
+    .pt-table td.pt-num, .pt-table th.pt-num { text-align: right; }
+    .pt-table input[type="number"] { width: 90px; padding: 6px 8px; font-size: 14px; text-align: right; }
+    .pt-table tr.pt-row-deleted td { text-decoration: line-through; color: #9aa4ae; background: #fbeeee; }
+    .pt-table tr.pt-row-deleted td:last-child { text-decoration: none; }
+    .pt-table tr.pt-row-new td { background: #eefaf2; }
+    .pt-table tr.pt-row-legacy td { background: #f7f4ec; }
+    .pt-empty-row { color: #6b7784; font-style: italic; }
+    .pt-link {
+      background: none;
+      color: #0b6bb3;
+      padding: 0;
+      font-weight: 600;
+      font-size: inherit;
+      text-decoration: underline;
+      text-align: left;
+    }
+    .pt-link:hover { background: none; color: #095384; }
+    .pt-btn-small { padding: 5px 10px; font-size: 13px; }
+    .pt-btn-ghost { background: #fff; color: #3a4552; border: 1px solid #c2cad3; }
+    .pt-btn-ghost:hover { background: #eef2f6; }
+    .pt-btn-danger { background: #fff; color: #b3261e; border: 1px solid #e3b3ae; }
+    .pt-btn-danger:hover { background: #fbeeee; }
+    .pt-btn-danger:disabled { background: #fff; color: #c9b9b7; border-color: #ece2e1; }
+    .pt-btn-warn { background: #9a3412; }
+    .pt-btn-warn:hover { background: #7c2d12; }
+    .pt-dirty { background: #fff8db !important; border-color: #d9a400 !important; }
+    .pt-tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 6px;
+      margin-left: 6px;
+      vertical-align: middle;
+      border: 1px solid;
+    }
+    .pt-tag-new { color: #14804a; border-color: #9fd6b7; background: #eefaf2; }
+    .pt-tag-del { color: #b3261e; border-color: #e3b3ae; background: #fbeeee; }
+    .pt-tag-legacy { color: #7a5b00; border-color: #e0cf9a; background: #f7f4ec; }
+    .pt-add-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      margin-top: 10px;
+    }
+    .pt-add-row .pt-search-row { flex: 1; }
+    .pt-add-row input[type="number"] { flex: none; width: 110px; }
+    .pt-detail-actions {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid #eef1f4;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .pt-detail-actions .pt-hint { margin: 0; }
+
+    .pt-savebar {
+      position: sticky;
+      bottom: 0;
+      background: #0b3d66;
+      color: #fff;
+      padding: 10px 14px;
+      display: none;
+      align-items: center;
+      gap: 12px;
+      z-index: 20;
+    }
+    .pt-savebar span { flex: 1; font-weight: 600; }
+    .pt-savebar button { background: #fff; color: #0b3d66; }
+    .pt-savebar button:hover { background: #eaf2f9; }
+    .pt-savebar .pt-savebar-discard { background: none; color: #c7dced; text-decoration: underline; font-weight: 400; }
+    .pt-savebar .pt-savebar-discard:hover { background: none; color: #fff; }
+
+    /* ---- Modals -------------------------------------------------------- */
+    .pt-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(12, 22, 33, 0.55);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 40px 16px;
+      z-index: 100;
+      overflow-y: auto;
+    }
+    .pt-modal {
+      background: #fff;
+      width: 100%;
+      max-width: 560px;
+      border-top: 4px solid #0b6bb3;
+      padding: 20px;
+    }
+    .pt-modal.pt-modal-wide { max-width: 860px; }
+    .pt-modal.pt-modal-warn { border-top-color: #9a3412; }
+    .pt-modal h2 { margin-bottom: 10px; }
+    .pt-modal p { font-size: 14px; line-height: 1.5; margin: 0 0 10px; }
+    .pt-modal ul { font-size: 14px; line-height: 1.5; margin: 0 0 10px; padding-left: 20px; }
+    .pt-modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .pt-review-table td { font-size: 13px; }
+    .pt-review-table td input, .pt-review-table td select { padding: 5px 8px; font-size: 13px; width: 100%; }
+    .pt-review-table td input[type="checkbox"] { width: auto; }
+    .pt-review-old { color: #6b7784; }
+    .pt-review-what { font-weight: 600; }
+    .pt-review-sub { color: #6b7784; font-size: 12px; }
   </style>
 </head>
 <body>
@@ -183,7 +385,14 @@
 
   <div id="pt-admin-pane">
 
-    <button id="pt-logout">Log out</button>
+    <div class="pt-tabs">
+      <button type="button" class="pt-tab pt-tab-active" id="pt-tab-entry-btn">Data Entry</button>
+      <button type="button" class="pt-tab pt-tab-db" id="pt-tab-db-btn">Database Management</button>
+      <div class="pt-tabs-spacer"></div>
+      <button id="pt-logout">Log out</button>
+    </div>
+
+    <div id="pt-tab-entry">
 
     <div class="pt-card">
       <h2>Add Person</h2>
@@ -305,6 +514,92 @@
       <div class="pt-success" id="pt-pen-success" style="display:none;"></div>
     </div>
 
+    </div><!-- /#pt-tab-entry -->
+
+    <div id="pt-tab-db" style="display:none;">
+
+      <div class="pt-db-banner">
+        <strong>Direct database editing.</strong> Changes are held below until you press
+        <em>Save to database</em> and confirm them in the review window.
+      </div>
+
+      <div class="pt-card">
+        <h2>Look up</h2>
+        <div class="pt-mode-row">
+          <button type="button" class="pt-mode pt-mode-active" data-mode="person">Person</button>
+          <button type="button" class="pt-mode" data-mode="storm">Storm</button>
+          <button type="button" class="pt-mode" data-mode="flight">Flight</button>
+        </div>
+        <div class="pt-search-row">
+          <input type="text" id="pt-db-search" placeholder="Start typing a name..." autocomplete="off">
+          <div class="pt-dropdown" id="pt-db-dropdown"></div>
+        </div>
+        <div class="pt-error" id="pt-db-search-error" style="display:none;"></div>
+      </div>
+
+      <div class="pt-card" id="pt-db-detail" style="display:none;"></div>
+
+      <div class="pt-success" id="pt-db-saved" style="display:none; margin-bottom:12px;"></div>
+
+      <div class="pt-savebar" id="pt-savebar">
+        <span id="pt-savebar-count">0 pending changes</span>
+        <button type="button" class="pt-savebar-discard" id="pt-savebar-discard">Discard all</button>
+        <button type="button" id="pt-savebar-save">Save to database…</button>
+      </div>
+
+    </div><!-- /#pt-tab-db -->
+
+  </div>
+
+  <!-- Warning shown every time Database Management is opened -->
+  <div class="pt-modal-backdrop" id="pt-warn-modal">
+    <div class="pt-modal pt-modal-warn" role="dialog" aria-modal="true" aria-labelledby="pt-warn-title">
+      <h2 id="pt-warn-title">Direct database editing</h2>
+      <p>This tab changes the penetration database directly. It is meant for correcting
+        past records that were never entered or were entered wrong.</p>
+      <ul>
+        <li>Edits change leaderboards, totals and milestones on the public page as soon as they are saved.</li>
+        <li>Deleting a flight also deletes every crew entry on it.</li>
+        <li>Saved changes cannot be undone from here.</li>
+      </ul>
+      <p>Nothing is written until you press <strong>Save to database</strong> and confirm the review.</p>
+      <div class="pt-modal-actions">
+        <button type="button" class="pt-btn-ghost" id="pt-warn-cancel">Cancel</button>
+        <button type="button" class="pt-btn-warn" id="pt-warn-ok">I understand, continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic confirm dialog -->
+  <div class="pt-modal-backdrop" id="pt-confirm-modal">
+    <div class="pt-modal" role="dialog" aria-modal="true" aria-labelledby="pt-confirm-title">
+      <h2 id="pt-confirm-title"></h2>
+      <p id="pt-confirm-body"></p>
+      <div class="pt-modal-actions">
+        <button type="button" class="pt-btn-ghost" id="pt-confirm-cancel">Cancel</button>
+        <button type="button" id="pt-confirm-ok">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Review pending changes before pushing -->
+  <div class="pt-modal-backdrop" id="pt-review-modal">
+    <div class="pt-modal pt-modal-wide" role="dialog" aria-modal="true" aria-labelledby="pt-review-title">
+      <h2 id="pt-review-title">Review changes</h2>
+      <p>Check every change below. You can adjust a new value or remove a change before saving.
+        All changes are saved together: if one fails, none are written.</p>
+      <table class="pt-table pt-review-table">
+        <thead>
+          <tr><th>Change</th><th>Old</th><th>New</th><th></th></tr>
+        </thead>
+        <tbody id="pt-review-body"></tbody>
+      </table>
+      <div class="pt-error" id="pt-review-error" style="display:none;"></div>
+      <div class="pt-modal-actions">
+        <button type="button" class="pt-btn-ghost" id="pt-review-close">Keep editing</button>
+        <button type="button" class="pt-btn-warn" id="pt-review-push">Push to database</button>
+      </div>
+    </div>
   </div>
 
   <?!= include('JavaScript'); ?>

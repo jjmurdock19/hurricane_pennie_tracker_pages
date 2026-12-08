@@ -54,11 +54,31 @@
     }
   });
 
-  logoutBtn.addEventListener("click", function () {
+  function doLogout() {
     adminToken = null;
+    pending = [];
+    currentView = null;
+    viewData = null;
+    dbDetail.style.display = "none";
+    dbSearch.value = "";
+    renderSaveBar();
+    showEntryTab();
     adminPane.style.display = "none";
     pwPane.style.display = "block";
     pwInput.focus();
+  }
+
+  logoutBtn.addEventListener("click", function () {
+    if (pending.length) {
+      confirmModal(
+        "Discard unsaved changes?",
+        "You have " + pending.length + " change(s) that have not been saved to the database. Logging out will throw them away.",
+        "Log out and discard",
+        doLogout
+      );
+      return;
+    }
+    doLogout();
   });
 
   // ---- Shared helpers -----------------------------------------------------
@@ -71,6 +91,17 @@
         "X-Admin-Token": adminToken
       },
       body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().then(function (data) {
+        if (!r.ok) throw new Error(data.error || "Request failed (" + r.status + ")");
+        return data;
+      });
+    });
+  }
+
+  function adminGet(path) {
+    return fetch(API_BASE + path, {
+      headers: { "X-Admin-Token": adminToken }
     }).then(function (r) {
       return r.json().then(function (data) {
         if (!r.ok) throw new Error(data.error || "Request failed (" + r.status + ")");
@@ -480,6 +511,1024 @@
     }
 
     submitNext(0);
+  });
+
+  // =========================================================================
+  // ---- Database Management --------------------------------------------------
+  // =========================================================================
+  //
+  // Edits are never written straight away. Each one becomes an entry in
+  // `pending` (the "heap"); the review modal lists them, and only
+  // "Push to database" sends them, all together, to POST /admin/batch,
+  // which applies them in one transaction.
+  //
+  // A pending entry is one of:
+  //   { key, op: "update", table, id, field, fieldLabel, oldValue, newValue, what, sub, input }
+  //   { key, op: "insert", table: "penetrations", fields: {...}, what, sub, is_legacy }
+  //   { key, op: "delete", table, id, what, sub, note }
+
+  var tabEntryBtn = document.getElementById("pt-tab-entry-btn");
+  var tabDbBtn = document.getElementById("pt-tab-db-btn");
+  var tabEntry = document.getElementById("pt-tab-entry");
+  var tabDb = document.getElementById("pt-tab-db");
+
+  var warnModal = document.getElementById("pt-warn-modal");
+  var confirmModalEl = document.getElementById("pt-confirm-modal");
+  var reviewModal = document.getElementById("pt-review-modal");
+
+  var dbSearch = document.getElementById("pt-db-search");
+  var dbDropdown = document.getElementById("pt-db-dropdown");
+  var dbSearchError = document.getElementById("pt-db-search-error");
+  var dbDetail = document.getElementById("pt-db-detail");
+  var dbSaved = document.getElementById("pt-db-saved");
+  var saveBar = document.getElementById("pt-savebar");
+  var saveBarCount = document.getElementById("pt-savebar-count");
+
+  var dbMode = "person";
+  var storms = [];   // { id, name, season_year }
+  var flights = [];  // { id, storm_id, flight_designation, mission_date, storm_name, season_year, crew_count }
+  var pending = [];
+  var insertSeq = 0;
+  var currentView = null; // { type: "person"|"storm"|"flight", id }
+  var viewData = null;    // last detail payload for currentView
+  var refreshDerived = null; // set by a view to update totals in place
+
+  // ---- Small DOM helpers ---------------------------------------------------
+
+  function el(tag, props, children) {
+    var node = document.createElement(tag);
+    if (props) {
+      Object.keys(props).forEach(function (k) {
+        if (k === "text") node.textContent = props[k];
+        else if (k === "className") node.className = props[k];
+        else if (k === "onClick") node.addEventListener("click", props[k]);
+        else if (k === "disabled") node.disabled = !!props[k];
+        else node.setAttribute(k, props[k]);
+      });
+    }
+    (children || []).forEach(function (c) {
+      if (c === null || c === undefined) return;
+      node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    });
+    return node;
+  }
+
+  function linkBtn(text, onClick) {
+    return el("button", { type: "button", className: "pt-link", text: text, onClick: onClick });
+  }
+
+  function norm(v) {
+    return v === null || v === undefined ? "" : String(v);
+  }
+
+  function flightLabel(m) {
+    var s = m.mission_date || "no date";
+    if (m.flight_designation) s += " · " + m.flight_designation;
+    if (m.storm_name) s += " · " + m.storm_name + (m.season_year ? " (" + m.season_year + ")" : "");
+    return s;
+  }
+
+  function stormLabel(s) {
+    return s.name + " (" + s.season_year + ")";
+  }
+
+  // ---- Modals ----------------------------------------------------------------
+
+  function openModal(m) { m.style.display = "flex"; }
+  function closeModal(m) { m.style.display = "none"; }
+
+  var confirmOk = null;
+  function confirmModal(title, body, okLabel, onOk) {
+    document.getElementById("pt-confirm-title").textContent = title;
+    document.getElementById("pt-confirm-body").textContent = body;
+    document.getElementById("pt-confirm-ok").textContent = okLabel || "OK";
+    confirmOk = onOk;
+    openModal(confirmModalEl);
+  }
+  document.getElementById("pt-confirm-ok").addEventListener("click", function () {
+    closeModal(confirmModalEl);
+    var fn = confirmOk;
+    confirmOk = null;
+    if (fn) fn();
+  });
+  document.getElementById("pt-confirm-cancel").addEventListener("click", function () {
+    confirmOk = null;
+    closeModal(confirmModalEl);
+  });
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    if (confirmModalEl.style.display === "flex") { confirmOk = null; closeModal(confirmModalEl); }
+    else if (warnModal.style.display === "flex") closeModal(warnModal);
+    else if (reviewModal.style.display === "flex") closeModal(reviewModal);
+  });
+
+  // ---- Tabs ------------------------------------------------------------------
+
+  function showEntryTab() {
+    tabEntry.style.display = "block";
+    tabDb.style.display = "none";
+    tabEntryBtn.classList.add("pt-tab-active");
+    tabDbBtn.classList.remove("pt-tab-active");
+  }
+
+  function showDbTab() {
+    tabEntry.style.display = "none";
+    tabDb.style.display = "block";
+    tabDbBtn.classList.add("pt-tab-active");
+    tabEntryBtn.classList.remove("pt-tab-active");
+    loadDbLists();
+    dbSearch.focus();
+  }
+
+  tabEntryBtn.addEventListener("click", showEntryTab);
+  tabDbBtn.addEventListener("click", function () {
+    if (tabDb.style.display === "block") return;
+    openModal(warnModal);
+  });
+  document.getElementById("pt-warn-ok").addEventListener("click", function () {
+    closeModal(warnModal);
+    showDbTab();
+  });
+  document.getElementById("pt-warn-cancel").addEventListener("click", function () {
+    closeModal(warnModal);
+  });
+
+  window.addEventListener("beforeunload", function (e) {
+    if (pending.length) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
+  // ---- Lookup lists ----------------------------------------------------------
+
+  function showDbSearchError(msg) {
+    dbSearchError.textContent = msg;
+    dbSearchError.style.display = msg ? "block" : "none";
+  }
+
+  function loadDbLists() {
+    showDbSearchError("");
+    return Promise.all([
+      fetch(API_BASE + "/storms").then(function (r) { return r.json(); })
+        .then(function (d) { storms = d.storms || []; }),
+      fetch(API_BASE + "/people").then(function (r) { return r.json(); })
+        .then(function (d) { people = d.people || []; }),
+      adminGet("/admin/missions/all").then(function (d) { flights = d.missions || []; })
+    ]).catch(function (err) {
+      showDbSearchError("Could not load lookup lists: " + err.message +
+        ". If this says \"not found\", the Worker has not been updated with the Database Management routes yet.");
+    });
+  }
+
+  // ---- Search ----------------------------------------------------------------
+
+  var PLACEHOLDERS = {
+    person: "Start typing a name...",
+    storm: "Storm name or year...",
+    flight: "Date, flight designation or storm..."
+  };
+
+  Array.prototype.forEach.call(document.querySelectorAll(".pt-mode"), function (btn) {
+    btn.addEventListener("click", function () {
+      dbMode = btn.getAttribute("data-mode");
+      Array.prototype.forEach.call(document.querySelectorAll(".pt-mode"), function (b) {
+        b.classList.toggle("pt-mode-active", b === btn);
+      });
+      dbSearch.placeholder = PLACEHOLDERS[dbMode];
+      dbSearch.value = "";
+      hideDbDropdown();
+      dbSearch.focus();
+    });
+  });
+
+  function hideDbDropdown() {
+    dbDropdown.style.display = "none";
+    dbDropdown.innerHTML = "";
+  }
+
+  function searchMatches(q) {
+    if (dbMode === "person") {
+      return people.filter(function (p) {
+        return fullName(p).toLowerCase().indexOf(q) !== -1;
+      }).map(function (p) {
+        return { id: p.id, main: fullName(p), sub: p.affiliation || "" };
+      });
+    }
+    if (dbMode === "storm") {
+      return storms.filter(function (s) {
+        return stormLabel(s).toLowerCase().indexOf(q) !== -1;
+      }).map(function (s) {
+        return { id: s.id, main: stormLabel(s), sub: "" };
+      });
+    }
+    return flights.filter(function (m) {
+      return flightLabel(m).toLowerCase().indexOf(q) !== -1;
+    }).map(function (m) {
+      return { id: m.id, main: flightLabel(m), sub: m.crew_count + " on board" };
+    });
+  }
+
+  dbSearch.addEventListener("input", function () {
+    var q = dbSearch.value.trim().toLowerCase();
+    showDbSearchError("");
+    if (!q) { hideDbDropdown(); return; }
+    var matches = searchMatches(q).slice(0, 15);
+    if (!matches.length) { hideDbDropdown(); return; }
+    dbDropdown.innerHTML = "";
+    matches.forEach(function (m) {
+      var item = el("div", null, [m.main, m.sub ? el("span", { className: "pt-dd-sub", text: "  " + m.sub }) : null]);
+      item.addEventListener("click", function () {
+        dbSearch.value = m.main;
+        hideDbDropdown();
+        openView(dbMode, m.id);
+      });
+      dbDropdown.appendChild(item);
+    });
+    dbDropdown.style.display = "block";
+  });
+
+  dbSearch.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    var q = dbSearch.value.trim().toLowerCase();
+    if (!q) return;
+    var matches = searchMatches(q);
+    if (!matches.length) { showDbSearchError("No matches."); return; }
+    dbSearch.value = matches[0].main;
+    hideDbDropdown();
+    openView(dbMode, matches[0].id);
+  });
+
+  document.addEventListener("click", function (e) {
+    if (!dbDropdown.contains(e.target) && e.target !== dbSearch) hideDbDropdown();
+  });
+
+  // ---- Pending changes (the heap) ----------------------------------------------
+
+  function findPending(key) {
+    for (var i = 0; i < pending.length; i++) if (pending[i].key === key) return pending[i];
+    return null;
+  }
+
+  function removePending(key) {
+    pending = pending.filter(function (c) { return c.key !== key; });
+  }
+
+  function updateKey(table, id, field) { return "upd:" + table + ":" + id + ":" + field; }
+  function deleteKey(table, id) { return "del:" + table + ":" + id; }
+
+  function isDeleted(table, id) { return !!findPending(deleteKey(table, id)); }
+
+  // Value shown for a field: the pending one if there is one, else the stored one.
+  function effective(table, id, field, orig) {
+    var c = findPending(updateKey(table, id, field));
+    return c ? c.newValue : orig;
+  }
+
+  // spec: { table, id, field, fieldLabel, oldValue, what, sub, input: { type, options? } }
+  function queueUpdate(spec, newValue) {
+    var key = updateKey(spec.table, spec.id, spec.field);
+    var existing = findPending(key);
+    var oldValue = existing ? existing.oldValue : spec.oldValue;
+    if (norm(newValue) === norm(oldValue)) {
+      removePending(key);
+    } else if (existing) {
+      existing.newValue = newValue;
+    } else {
+      pending.push({
+        key: key, op: "update", table: spec.table, id: spec.id, field: spec.field,
+        fieldLabel: spec.fieldLabel, oldValue: oldValue, newValue: newValue,
+        what: spec.what, sub: spec.sub || "", input: spec.input
+      });
+    }
+    pendingChanged(false);
+  }
+
+  function toggleDelete(table, id, what, sub, note) {
+    var key = deleteKey(table, id);
+    if (findPending(key)) {
+      removePending(key);
+    } else {
+      // Edits to a row that is going away are pointless; drop them.
+      pending = pending.filter(function (c) {
+        return !(c.op === "update" && c.table === table && c.id === id);
+      });
+      if (table === "missions") {
+        // ...as are new crew entries on a flight that is going away.
+        pending = pending.filter(function (c) {
+          return !(c.op === "insert" && c.fields.mission_id === id);
+        });
+      }
+      pending.push({ key: key, op: "delete", table: table, id: id, what: what, sub: sub || "", note: note || "" });
+    }
+    pendingChanged(true);
+  }
+
+  function queueInsert(key, fields, what, sub, isLegacy) {
+    var existing = findPending(key);
+    if (existing) {
+      existing.fields = fields;
+    } else {
+      pending.push({ key: key, op: "insert", table: "penetrations", fields: fields, what: what, sub: sub || "", is_legacy: !!isLegacy });
+    }
+    pendingChanged(true);
+  }
+
+  function pendingInsertsWhere(pred) {
+    return pending.filter(function (c) { return c.op === "insert" && pred(c.fields); });
+  }
+
+  function pendingChanged(rerender) {
+    renderSaveBar();
+    if (rerender) renderView();
+    else if (refreshDerived) refreshDerived();
+  }
+
+  function renderSaveBar() {
+    var n = pending.length;
+    saveBar.style.display = n ? "flex" : "none";
+    saveBarCount.textContent = n + " pending change" + (n === 1 ? "" : "s");
+    tabDbBtn.textContent = "Database Management" + (n ? " (" + n + ")" : "");
+  }
+
+  document.getElementById("pt-savebar-discard").addEventListener("click", function () {
+    confirmModal("Discard all changes?", "This throws away all " + pending.length + " pending change(s). Nothing has been saved yet.", "Discard all", function () {
+      pending = [];
+      pendingChanged(true);
+    });
+  });
+
+  // ---- Field inputs ----------------------------------------------------------
+
+  function readInput(input, type) {
+    if (type === "checkbox") return input.checked ? 1 : 0;
+    if (type === "number") return input.value === "" ? "" : Number(input.value);
+    if (type === "select") return input.value === "" ? "" : Number(input.value);
+    return input.value.trim();
+  }
+
+  function buildControl(inputSpec, value) {
+    var input;
+    if (inputSpec.type === "select") {
+      input = el("select");
+      inputSpec.options.forEach(function (o) {
+        var opt = el("option", { value: o.value, text: o.label });
+        input.appendChild(opt);
+      });
+      input.value = norm(value);
+    } else if (inputSpec.type === "checkbox") {
+      input = el("input", { type: "checkbox" });
+      input.checked = !!Number(value);
+    } else {
+      input = el("input", { type: inputSpec.type, autocomplete: "off" });
+      if (inputSpec.type === "number") { input.min = "0"; input.step = "1"; }
+      input.value = norm(value);
+    }
+    return input;
+  }
+
+  // An input bound to a stored field: shows the pending value, queues changes.
+  function fieldInput(spec) {
+    var key = updateKey(spec.table, spec.id, spec.field);
+    var value = effective(spec.table, spec.id, spec.field, spec.oldValue);
+    var input = buildControl(spec.input, value);
+    input.setAttribute("data-key", key);
+    input.classList.toggle("pt-dirty", !!findPending(key));
+    input.addEventListener("change", function () {
+      var v = readInput(input, spec.input.type);
+      queueUpdate(spec, v);
+      // Keep any other control bound to the same field (e.g. the legacy box
+      // and its table row) in step.
+      var dirty = !!findPending(key);
+      Array.prototype.forEach.call(dbDetail.querySelectorAll("[data-key]"), function (other) {
+        if (other.getAttribute("data-key") !== key) return;
+        if (other !== input) {
+          if (other.type === "checkbox") other.checked = !!v;
+          else other.value = norm(v);
+        }
+        other.classList.toggle("pt-dirty", dirty);
+      });
+    });
+    if (isDeleted(spec.table, spec.id)) input.disabled = true;
+    return input;
+  }
+
+  function labeledField(labelText, control) {
+    if (control.type === "checkbox") {
+      return el("div", { className: "pt-checkbox-field" }, [control, el("label", { text: labelText })]);
+    }
+    return el("div", { className: "pt-field" }, [el("label", { text: labelText }), control]);
+  }
+
+  function formatValue(c, v) {
+    if (c.input && c.input.type === "checkbox") return Number(v) ? "Yes" : "No";
+    if (c.input && c.input.type === "select") {
+      var match = c.input.options.filter(function (o) { return norm(o.value) === norm(v); })[0];
+      return match ? match.label : norm(v);
+    }
+    return norm(v) === "" ? "(blank)" : norm(v);
+  }
+
+  // Returns an error string, or "" if the change is OK to send.
+  function validateChange(c) {
+    function wholeNum(v) { return v !== "" && v !== null && Number.isInteger(Number(v)) && Number(v) >= 0; }
+    if (c.op === "update") {
+      var v = c.newValue;
+      if (["first_name", "last_name", "name"].indexOf(c.field) !== -1 && !norm(v)) return "Cannot be blank.";
+      if (c.field === "season_year" && (!wholeNum(v) || Number(v) < 0)) return "Enter a year.";
+      if (c.field === "penetration_count" && !wholeNum(v)) return "Must be a whole number, 0 or more.";
+      if (c.field === "storm_id" && !v) return "Pick a storm.";
+      if (c.field === "mission_date" && norm(v) && !/^\d{4}-\d{2}-\d{2}$/.test(v)) return "Use YYYY-MM-DD.";
+    }
+    if (c.op === "insert" && !wholeNum(c.fields.penetration_count)) return "Must be a whole number, 0 or more.";
+    return "";
+  }
+
+  // ---- Views -------------------------------------------------------------------
+
+  function openView(type, id) {
+    currentView = { type: type, id: id };
+    viewData = null;
+    refreshDerived = null;
+    dbSaved.style.display = "none";
+    dbDetail.style.display = "block";
+    dbDetail.innerHTML = "";
+    dbDetail.appendChild(el("div", { className: "pt-hint", text: "Loading..." }));
+    var path = { person: "/admin/people/", storm: "/admin/storms/", flight: "/admin/missions/" }[type] + id + "/detail";
+    adminGet(path).then(function (data) {
+      if (!currentView || currentView.type !== type || currentView.id !== id) return; // superseded
+      viewData = data;
+      renderView();
+    }).catch(function (err) {
+      dbDetail.innerHTML = "";
+      dbDetail.appendChild(el("div", { className: "pt-error", text: "Could not load: " + err.message }));
+    });
+  }
+
+  function renderView() {
+    refreshDerived = null;
+    if (!currentView || !viewData) return;
+    var scrollY = window.scrollY;
+    dbDetail.innerHTML = "";
+    if (currentView.type === "person") renderPerson(viewData);
+    else if (currentView.type === "storm") renderStorm(viewData);
+    else renderFlight(viewData);
+    window.scrollTo(0, scrollY);
+  }
+
+  function detailHead(title, id, kind) {
+    return el("div", { className: "pt-detail-head" }, [
+      el("h2", null, [title + " ", el("span", { className: "pt-id", text: kind + " #" + id })])
+    ]);
+  }
+
+  function deleteToggleBtn(table, id, what, sub, note, confirmText) {
+    var queued = isDeleted(table, id);
+    return el("button", {
+      type: "button",
+      className: "pt-btn-small " + (queued ? "pt-btn-ghost" : "pt-btn-danger"),
+      text: queued ? "Undo remove" : "Remove",
+      onClick: function () {
+        if (!queued && confirmText) {
+          confirmModal("Remove?", confirmText, "Queue removal", function () {
+            toggleDelete(table, id, what, sub, note);
+          });
+          return;
+        }
+        toggleDelete(table, id, what, sub, note);
+      }
+    });
+  }
+
+  // ---- Person view ---------------------------------------------------------------
+
+  function renderPerson(data) {
+    var p = data.person;
+    var name = fullName(p);
+    var what = "Person · " + name;
+    var deleted = isDeleted("people", p.id);
+
+    dbDetail.appendChild(detailHead(name, p.id, "Person"));
+    if (deleted) dbDetail.appendChild(el("p", null, [el("span", { className: "pt-tag pt-tag-del", text: "WILL BE DELETED" })]));
+
+    function spec(field, label, type, oldValue) {
+      return { table: "people", id: p.id, field: field, fieldLabel: label, oldValue: oldValue, what: what, input: { type: type } };
+    }
+    dbDetail.appendChild(el("div", { className: "pt-field-row" }, [
+      labeledField("First name", fieldInput(spec("first_name", "First name", "text", p.first_name))),
+      labeledField("Last name", fieldInput(spec("last_name", "Last name", "text", p.last_name)))
+    ]));
+    dbDetail.appendChild(labeledField("Affiliation", fieldInput(spec("affiliation", "Affiliation", "text", p.affiliation))));
+    dbDetail.appendChild(labeledField("Active", fieldInput(spec("active", "Active", "checkbox", p.active ? 1 : 0))));
+
+    // Stats (kept live as counts are edited)
+    var legacyEntries = data.entries.filter(function (e) { return e.is_legacy; });
+    var flightEntries = data.entries.filter(function (e) { return !e.is_legacy; });
+    var newLegacyKey = "ins-legacy:" + p.id;
+    var newInserts = pendingInsertsWhere(function (f) { return f.person_id === p.id; });
+
+    var legacyVal = el("div", { className: "pt-stat-value" });
+    var flightVal = el("div", { className: "pt-stat-value" });
+    var totalVal = el("div", { className: "pt-stat-value" });
+    var countVal = el("div", { className: "pt-stat-value" });
+
+    // The legacy count is edited right in its box when there is a single legacy row,
+    // or added as a new row on the Legacy/Unknown flight when there is none.
+    if (legacyEntries.length === 1) {
+      var le = legacyEntries[0];
+      legacyVal.appendChild(fieldInput({
+        table: "penetrations", id: le.penetration_id, field: "penetration_count",
+        fieldLabel: "Legacy count", oldValue: le.penetration_count,
+        what: "Legacy count · " + name, input: { type: "number" }
+      }));
+    } else if (legacyEntries.length === 0 && data.legacy_mission_id) {
+      var existingIns = findPending(newLegacyKey);
+      var legacyInput = el("input", { type: "number", min: "0", step: "1", placeholder: "0" });
+      legacyInput.value = existingIns ? existingIns.fields.penetration_count : "";
+      if (existingIns) legacyInput.classList.add("pt-dirty");
+      legacyInput.addEventListener("change", function () {
+        var v = legacyInput.value;
+        if (v === "" || Number(v) === 0) {
+          removePending(newLegacyKey);
+          pendingChanged(true);
+          return;
+        }
+        queueInsert(newLegacyKey, {
+          mission_id: data.legacy_mission_id, person_id: p.id, penetration_count: Number(v)
+        }, "Add legacy count · " + name, "Legacy/Unknown", true);
+      });
+      if (deleted) legacyInput.disabled = true;
+      legacyVal.appendChild(legacyInput);
+    }
+
+    function sumEntries(list) {
+      return list.reduce(function (sum, e) {
+        if (isDeleted("penetrations", e.penetration_id)) return sum;
+        var v = Number(effective("penetrations", e.penetration_id, "penetration_count", e.penetration_count));
+        return sum + (isNaN(v) ? 0 : v);
+      }, 0);
+    }
+    function sumInserts(legacy) {
+      return pendingInsertsWhere(function (f) { return f.person_id === p.id; })
+        .filter(function (c) { return !!c.is_legacy === legacy; })
+        .reduce(function (s, c) { return s + (Number(c.fields.penetration_count) || 0); }, 0);
+    }
+
+    refreshDerived = function () {
+      var legacy = sumEntries(legacyEntries) + sumInserts(true);
+      var flown = sumEntries(flightEntries) + sumInserts(false);
+      if (legacyEntries.length !== 1 && !(legacyEntries.length === 0 && data.legacy_mission_id)) {
+        legacyVal.textContent = legacy;
+      }
+      flightVal.textContent = flown;
+      totalVal.textContent = legacy + flown;
+      var flightsCount = flightEntries.filter(function (e) { return !isDeleted("penetrations", e.penetration_id); }).length +
+        pendingInsertsWhere(function (f) { return f.person_id === p.id; }).filter(function (c) { return !c.is_legacy; }).length;
+      countVal.textContent = flightsCount;
+    };
+
+    function stat(label, valueEl) {
+      return el("div", { className: "pt-stat" }, [el("div", { className: "pt-stat-label", text: label }), valueEl]);
+    }
+    dbDetail.appendChild(el("div", { className: "pt-stats" }, [
+      stat("Legacy count", legacyVal),
+      stat("Flight penetrations", flightVal),
+      stat("All-time total", totalVal),
+      stat("Flights", countVal)
+    ]));
+    refreshDerived();
+
+    // Entries table
+    dbDetail.appendChild(el("h3", { text: "Flights on record" }));
+    var tbody = el("tbody");
+    var table = el("table", { className: "pt-table" }, [
+      el("thead", null, [el("tr", null, [
+        el("th", { text: "Date" }), el("th", { text: "Flight" }), el("th", { text: "Storm" }),
+        el("th", { className: "pt-num", text: "Penetrations" }), el("th")
+      ])]),
+      tbody
+    ]);
+
+    data.entries.forEach(function (e) {
+      var label = flightLabel(e);
+      var gone = isDeleted("penetrations", e.penetration_id);
+      var tr = el("tr", { className: gone ? "pt-row-deleted" : (e.is_legacy ? "pt-row-legacy" : "") }, [
+        el("td", { text: e.is_legacy ? "—" : (e.mission_date || "no date") }),
+        el("td", null, [
+          e.is_legacy ? el("span", { className: "pt-tag pt-tag-legacy", text: "LEGACY" })
+            : linkBtn(e.flight_designation || "(no designation)", function () { openView("flight", e.mission_id); })
+        ]),
+        el("td", null, [linkBtn(e.storm_name + (e.is_legacy ? "" : " (" + e.season_year + ")"), function () { openView("storm", e.storm_id); })]),
+        el("td", { className: "pt-num" }, [fieldInput({
+          table: "penetrations", id: e.penetration_id, field: "penetration_count",
+          fieldLabel: "Penetrations", oldValue: e.penetration_count,
+          what: (e.is_legacy ? "Legacy count · " : "Crew entry · ") + name, sub: label, input: { type: "number" }
+        })]),
+        el("td", { className: "pt-num" }, [deleteToggleBtn("penetrations", e.penetration_id,
+          "Remove " + name + " from flight", label)])
+      ]);
+      tbody.appendChild(tr);
+    });
+
+    newInserts.forEach(function (c) {
+      var m = flights.filter(function (f) { return f.id === c.fields.mission_id; })[0];
+      var countInput = el("input", { type: "number", min: "0", step: "1" });
+      countInput.value = norm(c.fields.penetration_count);
+      countInput.classList.add("pt-dirty");
+      countInput.addEventListener("change", function () {
+        c.fields.penetration_count = countInput.value === "" ? "" : Number(countInput.value);
+        pendingChanged(true);
+      });
+      tbody.appendChild(el("tr", { className: "pt-row-new" }, [
+        el("td", { text: c.is_legacy ? "—" : (m && m.mission_date) || "no date" }),
+        el("td", null, [c.is_legacy ? el("span", { className: "pt-tag pt-tag-legacy", text: "LEGACY" })
+          : document.createTextNode((m && m.flight_designation) || "(no designation)"),
+          el("span", { className: "pt-tag pt-tag-new", text: "NEW" })]),
+        el("td", { text: c.is_legacy ? "Legacy/Unknown" : (m ? m.storm_name + " (" + m.season_year + ")" : "") }),
+        el("td", { className: "pt-num" }, [countInput]),
+        el("td", { className: "pt-num" }, [el("button", {
+          type: "button", className: "pt-btn-small pt-btn-ghost", text: "Undo add",
+          onClick: function () { removePending(c.key); pendingChanged(true); }
+        })])
+      ]));
+    });
+
+    if (!data.entries.length && !newInserts.length) {
+      tbody.appendChild(el("tr", null, [el("td", { colspan: "5", className: "pt-empty-row", text: "No flights recorded." })]));
+    }
+    dbDetail.appendChild(table);
+    dbDetail.appendChild(el("div", { className: "pt-hint", style: "margin-top:8px;",
+      text: "To put this person on another flight, open that flight and use Add crew member." }));
+
+    // Delete person: only when nothing references them.
+    var canDelete = !data.entries.length && !newInserts.length;
+    dbDetail.appendChild(el("div", { className: "pt-detail-actions" }, [
+      el("button", {
+        type: "button", className: "pt-btn-danger", disabled: !canDelete && !deleted,
+        text: deleted ? "Undo delete person" : "Delete person",
+        onClick: function () { toggleDelete("people", p.id, "Delete person · " + name, p.affiliation || ""); }
+      }),
+      canDelete || deleted ? null : el("span", { className: "pt-hint", text: "Remove all of their flight entries first, or untick Active instead." })
+    ]));
+  }
+
+  // ---- Storm view ------------------------------------------------------------------
+
+  function renderStorm(data) {
+    var s = data.storm;
+    var label = stormLabel(s);
+    var what = "Storm · " + label;
+    var deleted = isDeleted("storms", s.id);
+
+    dbDetail.appendChild(detailHead(label, s.id, "Storm"));
+    if (deleted) dbDetail.appendChild(el("p", null, [el("span", { className: "pt-tag pt-tag-del", text: "WILL BE DELETED" })]));
+
+    dbDetail.appendChild(el("div", { className: "pt-field-row" }, [
+      labeledField("Name", fieldInput({ table: "storms", id: s.id, field: "name", fieldLabel: "Name", oldValue: s.name, what: what, input: { type: "text" } })),
+      labeledField("Season year", fieldInput({ table: "storms", id: s.id, field: "season_year", fieldLabel: "Season year", oldValue: s.season_year, what: what, input: { type: "number" } }))
+    ]));
+
+    var totalPens = data.missions.reduce(function (n, m) { return n + m.total_penetrations; }, 0);
+    dbDetail.appendChild(el("div", { className: "pt-stats" }, [
+      el("div", { className: "pt-stat" }, [el("div", { className: "pt-stat-label", text: "Flights" }), el("div", { className: "pt-stat-value", text: String(data.missions.length) })]),
+      el("div", { className: "pt-stat" }, [el("div", { className: "pt-stat-label", text: "Penetrations (all crew)" }), el("div", { className: "pt-stat-value", text: String(totalPens) })])
+    ]));
+
+    dbDetail.appendChild(el("h3", { text: "Flights in this storm" }));
+    var tbody = el("tbody");
+    data.missions.forEach(function (m) {
+      var full = flightLabel({ mission_date: m.mission_date, flight_designation: m.flight_designation, storm_name: s.name, season_year: s.season_year });
+      var gone = isDeleted("missions", m.id);
+      tbody.appendChild(el("tr", { className: gone ? "pt-row-deleted" : "" }, [
+        el("td", { text: m.mission_date || "no date" }),
+        el("td", null, [linkBtn(m.flight_designation || "(no designation)", function () { openView("flight", m.id); })]),
+        el("td", { className: "pt-num", text: String(m.crew_count) }),
+        el("td", { className: "pt-num", text: String(m.total_penetrations) }),
+        el("td", { className: "pt-num" }, [deleteToggleBtn("missions", m.id, "Delete flight", full,
+          m.crew_count ? "Also deletes " + m.crew_count + " crew entr" + (m.crew_count === 1 ? "y" : "ies") : "",
+          m.crew_count ? "This flight has " + m.crew_count + " crew entr" + (m.crew_count === 1 ? "y" : "ies") +
+            " totalling " + m.total_penetrations + " penetration(s). Deleting the flight deletes those too." : "")])
+      ]));
+    });
+    if (!data.missions.length) {
+      tbody.appendChild(el("tr", null, [el("td", { colspan: "5", className: "pt-empty-row", text: "No flights for this storm." })]));
+    }
+    dbDetail.appendChild(el("table", { className: "pt-table" }, [
+      el("thead", null, [el("tr", null, [
+        el("th", { text: "Date" }), el("th", { text: "Flight" }), el("th", { className: "pt-num", text: "Crew" }),
+        el("th", { className: "pt-num", text: "Penetrations" }), el("th")
+      ])]),
+      tbody
+    ]));
+
+    var canDelete = !data.missions.length;
+    dbDetail.appendChild(el("div", { className: "pt-detail-actions" }, [
+      el("button", {
+        type: "button", className: "pt-btn-danger", disabled: !canDelete && !deleted,
+        text: deleted ? "Undo delete storm" : "Delete storm",
+        onClick: function () { toggleDelete("storms", s.id, "Delete storm · " + label, ""); }
+      }),
+      canDelete || deleted ? null : el("span", { className: "pt-hint", text: "Delete or move its flights first, then save, before the storm can be deleted." })
+    ]));
+  }
+
+  // ---- Flight view -----------------------------------------------------------------
+
+  function renderFlight(data) {
+    var m = data.mission;
+    var label = flightLabel(m);
+    var what = "Flight · " + label;
+    var deleted = isDeleted("missions", m.id);
+
+    dbDetail.appendChild(detailHead(label, m.id, "Flight"));
+    if (deleted) dbDetail.appendChild(el("p", null, [el("span", { className: "pt-tag pt-tag-del", text: "WILL BE DELETED" })]));
+
+    dbDetail.appendChild(el("p", { style: "font-size:14px; margin:0 0 12px;" }, [
+      "Storm: ", linkBtn(m.storm_name + " (" + m.season_year + ")", function () { openView("storm", m.storm_id); })
+    ]));
+
+    var stormOptions = storms.map(function (s) { return { value: String(s.id), label: stormLabel(s) }; });
+    dbDetail.appendChild(labeledField("Storm", fieldInput({
+      table: "missions", id: m.id, field: "storm_id", fieldLabel: "Storm", oldValue: m.storm_id,
+      what: what, input: { type: "select", options: stormOptions }
+    })));
+    dbDetail.appendChild(el("div", { className: "pt-field-row" }, [
+      labeledField("Flight designation", fieldInput({ table: "missions", id: m.id, field: "flight_designation", fieldLabel: "Flight designation", oldValue: m.flight_designation, what: what, input: { type: "text" } })),
+      labeledField("Mission date", fieldInput({ table: "missions", id: m.id, field: "mission_date", fieldLabel: "Mission date", oldValue: m.mission_date, what: what, input: { type: "date" } }))
+    ]));
+
+    // Crew
+    var crewTotal = el("div", { className: "pt-stat-value" });
+    var crewCount = el("div", { className: "pt-stat-value" });
+    dbDetail.appendChild(el("div", { className: "pt-stats" }, [
+      el("div", { className: "pt-stat" }, [el("div", { className: "pt-stat-label", text: "On board" }), crewCount]),
+      el("div", { className: "pt-stat" }, [el("div", { className: "pt-stat-label", text: "Penetrations (all crew)" }), crewTotal])
+    ]));
+    var inserts = pendingInsertsWhere(function (f) { return f.mission_id === m.id; });
+    refreshDerived = function () {
+      var live = data.crew.filter(function (c) { return !isDeleted("penetrations", c.penetration_id); });
+      var adds = pendingInsertsWhere(function (f) { return f.mission_id === m.id; });
+      crewCount.textContent = live.length + adds.length;
+      crewTotal.textContent = live.reduce(function (n, c) {
+        return n + (Number(effective("penetrations", c.penetration_id, "penetration_count", c.penetration_count)) || 0);
+      }, 0) + adds.reduce(function (n, c) { return n + (Number(c.fields.penetration_count) || 0); }, 0);
+    };
+    refreshDerived();
+
+    dbDetail.appendChild(el("h3", { text: "People on board" }));
+    var tbody = el("tbody");
+    data.crew.forEach(function (c) {
+      var name = c.first_name + " " + c.last_name;
+      var gone = isDeleted("penetrations", c.penetration_id);
+      tbody.appendChild(el("tr", { className: gone ? "pt-row-deleted" : "" }, [
+        el("td", null, [linkBtn(name, function () { openView("person", c.person_id); })]),
+        el("td", { text: c.affiliation || "" }),
+        el("td", { className: "pt-num" }, [fieldInput({
+          table: "penetrations", id: c.penetration_id, field: "penetration_count", fieldLabel: "Penetrations",
+          oldValue: c.penetration_count, what: "Crew entry · " + name, sub: label, input: { type: "number" }
+        })]),
+        el("td", { className: "pt-num" }, [deleteToggleBtn("penetrations", c.penetration_id, "Remove " + name + " from flight", label)])
+      ]));
+    });
+    inserts.forEach(function (ins) {
+      var person = people.filter(function (p) { return p.id === ins.fields.person_id; })[0];
+      var countInput = el("input", { type: "number", min: "0", step: "1" });
+      countInput.value = norm(ins.fields.penetration_count);
+      countInput.classList.add("pt-dirty");
+      countInput.addEventListener("change", function () {
+        ins.fields.penetration_count = countInput.value === "" ? "" : Number(countInput.value);
+        pendingChanged(false);
+      });
+      tbody.appendChild(el("tr", { className: "pt-row-new" }, [
+        el("td", null, [person ? fullName(person) : "Person #" + ins.fields.person_id, el("span", { className: "pt-tag pt-tag-new", text: "NEW" })]),
+        el("td", { text: person && person.affiliation ? person.affiliation : "" }),
+        el("td", { className: "pt-num" }, [countInput]),
+        el("td", { className: "pt-num" }, [el("button", {
+          type: "button", className: "pt-btn-small pt-btn-ghost", text: "Undo add",
+          onClick: function () { removePending(ins.key); pendingChanged(true); }
+        })])
+      ]));
+    });
+    if (!data.crew.length && !inserts.length) {
+      tbody.appendChild(el("tr", null, [el("td", { colspan: "4", className: "pt-empty-row", text: "Nobody recorded on this flight." })]));
+    }
+    dbDetail.appendChild(el("table", { className: "pt-table" }, [
+      el("thead", null, [el("tr", null, [
+        el("th", { text: "Name" }), el("th", { text: "Affiliation" }),
+        el("th", { className: "pt-num", text: "Penetrations" }), el("th")
+      ])]),
+      tbody
+    ]));
+
+    // Add crew member
+    if (!deleted) {
+      var addInput = el("input", { type: "text", placeholder: "Add crew member...", autocomplete: "off" });
+      var addDropdown = el("div", { className: "pt-dropdown" });
+      var addCount = el("input", { type: "number", min: "0", step: "1", value: "1" });
+      var addErr = el("div", { className: "pt-error", style: "display:none;" });
+      var addPicked = null;
+
+      var onBoardIds = function () {
+        return data.crew.map(function (c) { return c.person_id; }).concat(
+          pendingInsertsWhere(function (f) { return f.mission_id === m.id; }).map(function (c) { return c.fields.person_id; }));
+      };
+
+      addInput.addEventListener("input", function () {
+        addPicked = null;
+        addErr.style.display = "none";
+        var q = addInput.value.trim().toLowerCase();
+        addDropdown.innerHTML = "";
+        if (!q) { addDropdown.style.display = "none"; return; }
+        var taken = onBoardIds();
+        var matches = people.filter(function (p) {
+          return taken.indexOf(p.id) === -1 && fullName(p).toLowerCase().indexOf(q) !== -1;
+        }).slice(0, 8);
+        if (!matches.length) { addDropdown.style.display = "none"; return; }
+        matches.forEach(function (p) {
+          addDropdown.appendChild(el("div", {
+            text: fullName(p) + (p.affiliation ? " (" + p.affiliation + ")" : ""),
+            onClick: function () {
+              addPicked = p;
+              addInput.value = fullName(p);
+              addDropdown.style.display = "none";
+              addCount.focus();
+            }
+          }));
+        });
+        addDropdown.style.display = "block";
+      });
+      addInput.addEventListener("blur", function () {
+        setTimeout(function () { addDropdown.style.display = "none"; }, 200);
+      });
+
+      var addBtn = el("button", { type: "button", text: "Add", onClick: function () {
+        var count = addCount.value === "" ? NaN : Number(addCount.value);
+        function fail(msg) { addErr.textContent = msg; addErr.style.display = "block"; }
+        if (!addPicked) return fail("Pick a person from the list.");
+        if (onBoardIds().indexOf(addPicked.id) !== -1) return fail(fullName(addPicked) + " is already on this flight.");
+        if (!Number.isInteger(count) || count < 0) return fail("Penetration count must be a whole number, 0 or more.");
+        queueInsert("ins:" + (++insertSeq), { mission_id: m.id, person_id: addPicked.id, penetration_count: count },
+          "Add crew entry · " + fullName(addPicked), label, false);
+      } });
+
+      dbDetail.appendChild(el("div", { className: "pt-add-row" }, [
+        el("div", { className: "pt-search-row" }, [addInput, addDropdown]),
+        addCount,
+        addBtn
+      ]));
+      dbDetail.appendChild(addErr);
+    }
+
+    var crewN = data.crew.length;
+    dbDetail.appendChild(el("div", { className: "pt-detail-actions" }, [
+      el("button", {
+        type: "button", className: "pt-btn-danger",
+        text: deleted ? "Undo delete flight" : "Delete flight",
+        onClick: function () {
+          var note = crewN ? "Also deletes " + crewN + " crew entr" + (crewN === 1 ? "y" : "ies") : "";
+          if (deleted || !crewN) { toggleDelete("missions", m.id, "Delete flight", label, note); return; }
+          confirmModal("Delete this flight?", "This flight has " + crewN + " crew entr" + (crewN === 1 ? "y" : "ies") +
+            ". Deleting the flight deletes those too, which lowers everyone's totals.", "Queue deletion", function () {
+            toggleDelete("missions", m.id, "Delete flight", label, note);
+          });
+        }
+      })
+    ]));
+  }
+
+  // ---- Review modal ------------------------------------------------------------------
+
+  var reviewBody = document.getElementById("pt-review-body");
+  var reviewError = document.getElementById("pt-review-error");
+  var reviewPush = document.getElementById("pt-review-push");
+
+  function renderReview() {
+    reviewBody.innerHTML = "";
+    var invalid = 0;
+
+    if (!pending.length) {
+      reviewBody.appendChild(el("tr", null, [el("td", { colspan: "4", className: "pt-empty-row", text: "No pending changes." })]));
+    }
+
+    pending.forEach(function (c) {
+      var err = validateChange(c);
+      if (err) invalid++;
+      var whatCell = el("td", null, [
+        el("div", { className: "pt-review-what", text: c.op === "update" ? c.what + " — " + c.fieldLabel : c.what }),
+        c.sub ? el("div", { className: "pt-review-sub", text: c.sub }) : null,
+        c.note ? el("div", { className: "pt-review-sub", text: c.note }) : null,
+        err ? el("div", { className: "pt-error", style: "margin-top:2px;", text: err }) : null
+      ]);
+      var oldCell, newCell;
+
+      if (c.op === "update") {
+        oldCell = el("td", { className: "pt-review-old", text: formatValue(c, c.oldValue) });
+        var ctrl = buildControl(c.input, c.newValue);
+        ctrl.addEventListener("change", function () {
+          queueUpdate(c, readInput(ctrl, c.input.type));
+          renderView();
+          renderReview();
+        });
+        newCell = el("td", null, [ctrl]);
+      } else if (c.op === "insert") {
+        oldCell = el("td", { className: "pt-review-old", text: "—" });
+        var num = el("input", { type: "number", min: "0", step: "1" });
+        num.value = norm(c.fields.penetration_count);
+        num.addEventListener("change", function () {
+          c.fields.penetration_count = num.value === "" ? "" : Number(num.value);
+          pendingChanged(true);
+          renderReview();
+        });
+        newCell = el("td", null, [num, el("div", { className: "pt-review-sub", text: "penetrations" })]);
+      } else {
+        oldCell = el("td", { className: "pt-review-old", text: "exists" });
+        newCell = el("td", null, [el("span", { className: "pt-tag pt-tag-del", text: "DELETED" })]);
+      }
+
+      reviewBody.appendChild(el("tr", null, [whatCell, oldCell, newCell, el("td", { className: "pt-num" }, [
+        el("button", { type: "button", className: "pt-btn-small pt-btn-ghost", text: "Remove", onClick: function () {
+          removePending(c.key);
+          pendingChanged(true);
+          renderReview();
+        } })
+      ])]));
+    });
+
+    reviewPush.disabled = !pending.length || invalid > 0;
+    reviewPush.textContent = "Push " + pending.length + " change" + (pending.length === 1 ? "" : "s") + " to database";
+    if (invalid) {
+      reviewError.textContent = invalid + " change(s) need fixing before you can push.";
+      reviewError.style.display = "block";
+    } else {
+      reviewError.style.display = "none";
+    }
+  }
+
+  document.getElementById("pt-savebar-save").addEventListener("click", function () {
+    renderReview();
+    openModal(reviewModal);
+  });
+  document.getElementById("pt-review-close").addEventListener("click", function () {
+    closeModal(reviewModal);
+  });
+
+  function buildOps() {
+    var updates = {};
+    var order = [];
+    var inserts = [];
+    var deletes = [];
+    pending.forEach(function (c) {
+      if (c.op === "update") {
+        var k = c.table + ":" + c.id;
+        if (!updates[k]) { updates[k] = { op: "update", table: c.table, id: c.id, fields: {} }; order.push(k); }
+        updates[k].fields[c.field] = c.newValue === "" ? null : c.newValue;
+      } else if (c.op === "insert") {
+        inserts.push({ op: "insert", table: c.table, fields: c.fields });
+      } else {
+        deletes.push({ op: "delete", table: c.table, id: c.id });
+      }
+    });
+    // Remove crew entries before flights, flights before storms.
+    var rank = { penetrations: 0, missions: 1, storms: 2, people: 3 };
+    deletes.sort(function (a, b) { return rank[a.table] - rank[b.table]; });
+    return order.map(function (k) { return updates[k]; }).concat(inserts, deletes);
+  }
+
+  reviewPush.addEventListener("click", function () {
+    if (!pending.length) return;
+    var count = pending.length;
+    reviewPush.disabled = true;
+    reviewPush.textContent = "Saving...";
+    reviewError.style.display = "none";
+    adminFetch("/admin/batch", { ops: buildOps() }).then(function (res) {
+      // Was the entity on screen deleted?
+      var viewTable = currentView ? { person: "people", storm: "storms", flight: "missions" }[currentView.type] : null;
+      var viewGone = currentView && isDeleted(viewTable, currentView.id);
+      pending = [];
+      renderSaveBar();
+      closeModal(reviewModal);
+      dbSaved.textContent = "Saved " + count + " change" + (count === 1 ? "" : "s") + " to the database (" + res.rows_changed + " row(s) written).";
+      dbSaved.style.display = "block";
+      loadStorms();
+      loadDbLists().then(function () {
+        if (currentView && !viewGone) {
+          var v = currentView;
+          openView(v.type, v.id);
+          dbSaved.style.display = "block";
+        } else {
+          currentView = null;
+          viewData = null;
+          dbDetail.style.display = "none";
+        }
+      });
+    }).catch(function (err) {
+      reviewError.textContent = "Nothing was saved: " + err.message;
+      reviewError.style.display = "block";
+      reviewPush.disabled = false;
+      reviewPush.textContent = "Push " + count + " change" + (count === 1 ? "" : "s") + " to database";
+    });
   });
 
 })();
